@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
+#include <signal.h>
 #include <alsa/asoundlib.h>
 
 #define SAMPLE_RATE 44100
@@ -12,6 +13,13 @@
 #define BEAT_FREQ 800.0
 #define DOWNBEAT_AMP 0.9
 #define BEAT_AMP 0.6
+
+static volatile sig_atomic_t running = 1;
+
+static void handle_sigint(int sig) {
+    (void)sig;
+    running = 0;
+}
 
 static void generate_click(int16_t *buf, double freq, double amplitude) {
     for (int i = 0; i < CLICK_SAMPLES; i++) {
@@ -111,14 +119,28 @@ int main(int argc, char *argv[]) {
 
     printf("Metronome: %d BPM, %d/4\nCtrl+C to stop\n", bpm, beats_per_bar);
 
+    signal(SIGINT, handle_sigint);
+
     int beat = 0;
-    while (1) {
+    while (running) {
         int16_t *click = (beat == 0) ? downbeat_click : beat_click;
         alsa_write(pcm, click, CLICK_SAMPLES);
         alsa_write(pcm, silence, (snd_pcm_uframes_t)silence_samples);
+
+        /* Display beat indicator */
+        printf("\r");
+        for (int i = 0; i < beats_per_bar; i++) {
+            if (i == beat)
+                printf(i == 0 ? " [>]" : " [x]");
+            else
+                printf("  .  ");
+        }
+        fflush(stdout);
+
         beat = (beat + 1) % beats_per_bar;
     }
 
+    printf("\n");
     free(silence);
     snd_pcm_drain(pcm);
     snd_pcm_close(pcm);
