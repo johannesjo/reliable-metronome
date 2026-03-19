@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <signal.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <alsa/asoundlib.h>
 
 #define SAMPLE_RATE 44100
@@ -86,6 +87,7 @@ static void try_realtime(void) {
     param.sched_priority = 50;
     if (sched_setscheduler(0, SCHED_FIFO, &param) == 0) {
         fprintf(stderr, "Real-time scheduling enabled (SCHED_FIFO)\n");
+        mlockall(MCL_CURRENT | MCL_FUTURE);  /* Prevent page faults during playback */
     }
     /* Silently fall back to normal scheduling if not permitted */
 }
