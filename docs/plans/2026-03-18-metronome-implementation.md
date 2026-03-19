@@ -461,7 +461,7 @@ git commit -m "feat: add memory locking to prevent page faults during playback"
 **Step 1: Write README**
 
 ```markdown
-# reliable-metronom
+# reliable-metronome
 
 A rock-solid terminal metronome for Linux. Uses ALSA blocking writes so the
 sound card's hardware clock drives timing — no software timers, no drift.

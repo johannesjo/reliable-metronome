@@ -1,4 +1,4 @@
-# reliable-metronom
+# reliable-metronome
 
 A rock-solid terminal metronome for Linux. Uses ALSA blocking writes so the
 sound card's hardware clock drives timing — no software timers, no drift.
