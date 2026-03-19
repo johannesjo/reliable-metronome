@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
+#include <alsa/asoundlib.h>
 
 #define SAMPLE_RATE 44100
 #define CLICK_DURATION_MS 15
@@ -18,6 +19,56 @@ static void generate_click(int16_t *buf, double freq, double amplitude) {
         double envelope = exp(-t * 300.0);
         double sample = sin(2.0 * M_PI * freq * t) * envelope * amplitude;
         buf[i] = (int16_t)(sample * 32767.0);
+    }
+}
+
+static snd_pcm_t *alsa_init(void) {
+    snd_pcm_t *pcm;
+    int err;
+
+    if ((err = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0)) < 0) {
+        fprintf(stderr, "Cannot open audio device: %s\n", snd_strerror(err));
+        exit(1);
+    }
+
+    snd_pcm_hw_params_t *params;
+    snd_pcm_hw_params_alloca(&params);
+    snd_pcm_hw_params_any(pcm, params);
+    snd_pcm_hw_params_set_access(pcm, params, SND_PCM_ACCESS_RW_INTERLEAVED);
+    snd_pcm_hw_params_set_format(pcm, params, SND_PCM_FORMAT_S16_LE);
+    snd_pcm_hw_params_set_channels(pcm, params, 1);
+
+    unsigned int rate = SAMPLE_RATE;
+    snd_pcm_hw_params_set_rate_near(pcm, params, &rate, 0);
+
+    /* Small buffer for low latency, but large enough to avoid underruns */
+    snd_pcm_uframes_t buffer_size = SAMPLE_RATE / 4;  /* 250ms */
+    snd_pcm_hw_params_set_buffer_size_near(pcm, params, &buffer_size);
+
+    snd_pcm_uframes_t period_size = SAMPLE_RATE / 16;  /* ~62ms */
+    snd_pcm_hw_params_set_period_size_near(pcm, params, &period_size, 0);
+
+    if ((err = snd_pcm_hw_params(pcm, params)) < 0) {
+        fprintf(stderr, "Cannot set audio parameters: %s\n", snd_strerror(err));
+        snd_pcm_close(pcm);
+        exit(1);
+    }
+
+    return pcm;
+}
+
+static void alsa_write(snd_pcm_t *pcm, const int16_t *buf, snd_pcm_uframes_t frames) {
+    while (frames > 0) {
+        snd_pcm_sframes_t written = snd_pcm_writei(pcm, buf, frames);
+        if (written < 0) {
+            written = snd_pcm_recover(pcm, (int)written, 0);
+            if (written < 0) {
+                fprintf(stderr, "ALSA write error: %s\n", snd_strerror((int)written));
+                exit(1);
+            }
+        }
+        buf += written;
+        frames -= (snd_pcm_uframes_t)written;
     }
 }
 
@@ -42,13 +93,34 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    printf("Metronome: %d BPM, %d/4\n", bpm, beats_per_bar);
-
     int16_t downbeat_click[CLICK_SAMPLES];
     int16_t beat_click[CLICK_SAMPLES];
     generate_click(downbeat_click, DOWNBEAT_FREQ, DOWNBEAT_AMP);
     generate_click(beat_click, BEAT_FREQ, BEAT_AMP);
-    printf("Generated clicks: %d samples each\n", CLICK_SAMPLES);
 
+    snd_pcm_t *pcm = alsa_init();
+
+    int samples_per_beat = SAMPLE_RATE * 60 / bpm;
+    int silence_samples = samples_per_beat - CLICK_SAMPLES;
+    int16_t *silence = calloc((size_t)silence_samples, sizeof(int16_t));
+    if (!silence) {
+        fprintf(stderr, "Out of memory\n");
+        snd_pcm_close(pcm);
+        return 1;
+    }
+
+    printf("Metronome: %d BPM, %d/4\nCtrl+C to stop\n", bpm, beats_per_bar);
+
+    int beat = 0;
+    while (1) {
+        int16_t *click = (beat == 0) ? downbeat_click : beat_click;
+        alsa_write(pcm, click, CLICK_SAMPLES);
+        alsa_write(pcm, silence, (snd_pcm_uframes_t)silence_samples);
+        beat = (beat + 1) % beats_per_bar;
+    }
+
+    free(silence);
+    snd_pcm_drain(pcm);
+    snd_pcm_close(pcm);
     return 0;
 }
