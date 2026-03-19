@@ -9,7 +9,7 @@
 #include <alsa/asoundlib.h>
 
 #define SAMPLE_RATE 44100
-#define CLICK_DURATION_MS 15
+#define CLICK_DURATION_MS 30
 #define CLICK_SAMPLES (SAMPLE_RATE * CLICK_DURATION_MS / 1000)
 #define DOWNBEAT_FREQ 1000.0
 #define BEAT_FREQ 800.0
@@ -26,7 +26,7 @@ static void handle_sigint(int sig) {
 static void generate_click(int16_t *buf, double freq, double amplitude) {
     for (int i = 0; i < CLICK_SAMPLES; i++) {
         double t = (double)i / SAMPLE_RATE;
-        double envelope = exp(-t * 300.0);
+        double envelope = exp(-t * 150.0);
         double sample = sin(2.0 * M_PI * freq * t) * envelope * amplitude;
         buf[i] = (int16_t)(sample * 32767.0);
     }
