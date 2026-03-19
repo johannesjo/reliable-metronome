@@ -6,6 +6,9 @@
 #include <signal.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <termios.h>
+#include <unistd.h>
+#include <fcntl.h>
 #include <alsa/asoundlib.h>
 
 #define SAMPLE_RATE 44100
@@ -15,6 +18,8 @@
 #define BEAT_FREQ 800.0
 #define DOWNBEAT_AMP 0.9
 #define BEAT_AMP 0.6
+#define BPM_MIN 40
+#define BPM_MAX 240
 
 static volatile sig_atomic_t running = 1;
 
@@ -92,6 +97,47 @@ static void try_realtime(void) {
     /* Silently fall back to normal scheduling if not permitted */
 }
 
+static struct termios orig_termios;
+
+static void term_raw(void) {
+    struct termios raw;
+    tcgetattr(STDIN_FILENO, &orig_termios);
+    raw = orig_termios;
+    raw.c_lflag &= (tcflag_t)~(ECHO | ICANON);
+    tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+    fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK);
+}
+
+static void term_restore(void) {
+    tcsetattr(STDIN_FILENO, TCSANOW, &orig_termios);
+}
+
+/* Read all pending keys, accumulate BPM delta */
+static int read_keys(void) {
+    int delta = 0;
+    unsigned char c;
+    while (read(STDIN_FILENO, &c, 1) == 1) {
+        if (c == 27) {  /* escape sequence */
+            unsigned char seq[2];
+            if (read(STDIN_FILENO, &seq[0], 1) != 1) continue;
+            if (read(STDIN_FILENO, &seq[1], 1) != 1) continue;
+            if (seq[0] == '[') {
+                if (seq[1] == 'A') delta += 1;        /* up arrow: +1 */
+                if (seq[1] == 'B') delta -= 1;        /* down arrow: -1 */
+                if (seq[1] == '5') {                   /* Page Up: +10 */
+                    if (read(STDIN_FILENO, &c, 1)) {}  /* consume '~' */
+                    delta += 10;
+                }
+                if (seq[1] == '6') {                   /* Page Down: -10 */
+                    if (read(STDIN_FILENO, &c, 1)) {}  /* consume '~' */
+                    delta -= 10;
+                }
+            }
+        }
+    }
+    return delta;
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <BPM> [beats_per_bar]\n", argv[0]);
@@ -99,8 +145,8 @@ int main(int argc, char *argv[]) {
     }
 
     int bpm = atoi(argv[1]);
-    if (bpm < 40 || bpm > 240) {
-        fprintf(stderr, "BPM must be between 40 and 240\n");
+    if (bpm < BPM_MIN || bpm > BPM_MAX) {
+        fprintf(stderr, "BPM must be between %d and %d\n", BPM_MIN, BPM_MAX);
         return 1;
     }
 
@@ -122,39 +168,66 @@ int main(int argc, char *argv[]) {
 
     snd_pcm_t *pcm = alsa_init();
 
-    int samples_per_beat = SAMPLE_RATE * 60 / bpm;
-    int silence_samples = samples_per_beat - CLICK_SAMPLES;
-    int16_t *silence = calloc((size_t)silence_samples, sizeof(int16_t));
+    /* Pre-allocate silence buffer for slowest BPM (largest beat) */
+    int max_silence = SAMPLE_RATE * 60 / BPM_MIN;
+    int16_t *silence = calloc((size_t)max_silence, sizeof(int16_t));
     if (!silence) {
         fprintf(stderr, "Out of memory\n");
         snd_pcm_close(pcm);
         return 1;
     }
 
-    printf("Metronome: %d BPM, %d/4\nCtrl+C to stop\n", bpm, beats_per_bar);
-
     signal(SIGINT, handle_sigint);
+    term_raw();
+
+    printf("Metronome: %d BPM, %d/4  [up/down arrows to adjust]\nCtrl+C to stop\n", bpm, beats_per_bar);
 
     int beat = 0;
+    int poll_chunk = SAMPLE_RATE / 20;  /* ~50ms chunks for key polling */
+
     while (running) {
+        int samples_per_beat = SAMPLE_RATE * 60 / bpm;
+        int silence_samples = samples_per_beat - CLICK_SAMPLES;
+
         int16_t *click = (beat == 0) ? downbeat_click : beat_click;
         alsa_write(pcm, click, CLICK_SAMPLES);
-        alsa_write(pcm, silence, (snd_pcm_uframes_t)silence_samples);
 
-        /* Display beat indicator */
-        printf("\r");
+        /* Write silence in small chunks, polling for keys between each */
+        int remaining = silence_samples;
+        while (remaining > 0 && running) {
+            int chunk = (remaining < poll_chunk) ? remaining : poll_chunk;
+            alsa_write(pcm, silence, (snd_pcm_uframes_t)chunk);
+            remaining -= chunk;
+
+            int delta = read_keys();
+            if (delta) {
+                int new_bpm = bpm + delta;
+                if (new_bpm < BPM_MIN) new_bpm = BPM_MIN;
+                if (new_bpm > BPM_MAX) new_bpm = BPM_MAX;
+                bpm = new_bpm;
+
+                /* Update display immediately */
+                printf("\r%3d BPM ", bpm);
+                fflush(stdout);
+            }
+        }
+
+        /* Display beat indicator and current BPM */
+        printf("\r%3d BPM ", bpm);
         for (int i = 0; i < beats_per_bar; i++) {
             if (i == beat)
                 printf(i == 0 ? " [>]" : " [x]");
             else
                 printf("  .  ");
         }
+        printf("   ");
         fflush(stdout);
 
         beat = (beat + 1) % beats_per_bar;
     }
 
     printf("\n");
+    term_restore();
     free(silence);
     snd_pcm_drain(pcm);
     snd_pcm_close(pcm);
