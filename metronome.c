@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <signal.h>
+#include <sched.h>
 #include <alsa/asoundlib.h>
 
 #define SAMPLE_RATE 44100
@@ -80,6 +81,15 @@ static void alsa_write(snd_pcm_t *pcm, const int16_t *buf, snd_pcm_uframes_t fra
     }
 }
 
+static void try_realtime(void) {
+    struct sched_param param;
+    param.sched_priority = 50;
+    if (sched_setscheduler(0, SCHED_FIFO, &param) == 0) {
+        fprintf(stderr, "Real-time scheduling enabled (SCHED_FIFO)\n");
+    }
+    /* Silently fall back to normal scheduling if not permitted */
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <BPM> [beats_per_bar]\n", argv[0]);
@@ -100,6 +110,8 @@ int main(int argc, char *argv[]) {
             return 1;
         }
     }
+
+    try_realtime();
 
     int16_t downbeat_click[CLICK_SAMPLES];
     int16_t beat_click[CLICK_SAMPLES];
